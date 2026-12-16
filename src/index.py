@@ -137,3 +137,155 @@ class InvertedIndex:
                 if self.total_documents else 0
             )
         }
+
+    def phrase_search(self, phrase):
+
+        tokens = preprocess(
+            phrase,
+            use_stemming=self.use_stemming
+        )
+
+        if not tokens:
+            return set()
+
+        first_term = tokens[0]
+
+        candidate_docs = set(
+            self.index.get(first_term, {}).keys()
+        )
+
+        results = set()
+
+        for doc_id in candidate_docs:
+
+            first_positions = self.index[first_term][doc_id]
+
+            for start_position in first_positions:
+
+                phrase_found = True
+
+                for offset, term in enumerate(tokens[1:], start=1):
+
+                    expected_position = start_position + offset
+
+                    positions = self.index.get(term, {}).get(doc_id, [])
+
+                    if expected_position not in positions:
+                        phrase_found = False
+                        break
+
+                if phrase_found:
+                    results.add(doc_id)
+                    break
+
+        return results
+
+    def boolean_search(self, query):
+
+        import re
+
+        pattern = r'"[^"]+"|AND|OR|NOT|\(|\)|[^\s()]+'
+
+        tokens = re.findall(pattern, query, flags=re.IGNORECASE)
+
+        if not tokens:
+            return set()
+
+        tokens = [
+            token if token in ("(", ")")
+            else token.upper() if token.upper() in ("AND", "OR", "NOT")
+            else token
+            for token in tokens
+        ]
+
+        universe = set(self.documents.keys())
+
+        position = 0
+
+        def parse_or():
+
+            nonlocal position
+
+            result = parse_and()
+
+            while position < len(tokens) and tokens[position] == "OR":
+
+                position += 1
+
+                right = parse_and()
+
+                result = result | right
+
+            return result
+
+        def parse_and():
+
+            nonlocal position
+
+            result = parse_unary()
+
+            while position < len(tokens) and tokens[position] == "AND":
+
+                position += 1
+
+                right = parse_unary()
+
+                result = result & right
+
+            return result
+
+        def parse_unary():
+
+            nonlocal position
+
+            if position < len(tokens) and tokens[position] == "NOT":
+
+                position += 1
+
+                return universe - parse_unary()
+
+            if position < len(tokens) and tokens[position] == "(":
+
+                position += 1
+
+                result = parse_or()
+
+                if position >= len(tokens) or tokens[position] != ")":
+                    raise ValueError("Missing closing parenthesis")
+
+                position += 1
+
+                return result
+
+            if position >= len(tokens):
+                raise ValueError("Incomplete Boolean expression")
+
+            token = tokens[position]
+
+            position += 1
+
+            if token.startswith('"') and token.endswith('"'):
+
+                return self.phrase_search(token[1:-1])
+
+            processed = preprocess(
+                token,
+                use_stemming=self.use_stemming
+            )
+
+            if not processed:
+                return set()
+
+            result = set()
+
+            for term in processed:
+                result |= set(self.index.get(term, {}).keys())
+
+            return result
+
+        result = parse_or()
+
+        if position != len(tokens):
+            raise ValueError("Invalid Boolean expression")
+
+        return result
